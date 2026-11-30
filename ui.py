@@ -123,7 +123,8 @@ class TimesheetGrid(ttk.Frame):
         self.dragging = False
         self.x_offset = self.y_offset = 0
         self.day_width = 33
-        self.canvas = tk.Canvas(self, background=PAPER, highlightthickness=0, takefocus=1)
+        self.canvas = tk.Canvas(self, background=PAPER, highlightthickness=2,
+                                highlightcolor=ACCENT, highlightbackground=LINE, takefocus=1)
         self.yscroll = ttk.Scrollbar(self, orient="vertical", command=self.scroll_y)
         self.xscroll = ttk.Scrollbar(self, orient="horizontal", command=self.scroll_x)
         self.canvas.grid(row=0, column=0, sticky="nsew")
@@ -258,8 +259,9 @@ class TimesheetGrid(ttk.Frame):
                 self.select(*cell, extend=True)
         return "break"
 
-    def activate(self, event=None):
-        cell = self.pick(event.x, event.y) if event else self.selection
+    def activate(self, event=None, *, cell=None):
+        if cell is None:
+            cell = self.pick(event.x, event.y) if event else self.selection
         if cell:
             self.select(*cell)
             row, day = cell
@@ -282,7 +284,7 @@ class TimesheetGrid(ttk.Frame):
             menu.add_command(label="Итоги сотрудника", command=lambda: self.on_totals(row=self.rows[row]))
             menu.add_command(label="Расчёт зарплаты…", command=lambda: self.on_payroll(self.rows[row]["id"]))
         else:
-            menu.add_command(label="Изменить отметку", command=self.activate)
+            menu.add_command(label="Изменить отметку", command=lambda: self.activate(cell=cell))
             menu.add_command(label="Заполнить выделение", command=self.on_fill)
             menu.add_command(label="Итоги дня", command=lambda: self.on_totals(day=day + 1, visible=True))
             menu.add_separator()
@@ -370,19 +372,19 @@ class TimesheetGrid(ttk.Frame):
             return "break"
         row, day = self.selection or (0, 0)
         moves = {"Left": (0, -1), "Right": (0, 1), "Up": (-1, 0), "Down": (1, 0),
-                 "Tab": (0, -1 if shift else 1), "ISO_Left_Tab": (0, -1),
                  "Prior": (-max(1, self.visible_sizes()[1] // self.row_height), 0),
                  "Next": (max(1, self.visible_sizes()[1] // self.row_height), 0)}
         if key == "F3" and self.selection:
             self.on_totals(row=self.rows[row])
         elif key in moves:
-            dr, dd = moves[key]
+            dr, dd = moves[key] if self.selection else (0, 0)
             self.select(min(max(row + dr, 0), len(self.rows) - 1),
-                        min(max(day + dd, -1), len(self.dates) - 1),
-                        extend=shift and key not in ("Tab", "ISO_Left_Tab"))
+                        min(max(day + dd, -1), len(self.dates) - 1), extend=shift)
         elif key in ("Home", "End"):
             self.select(row, 0 if key == "Home" else len(self.dates) - 1, extend=shift)
         elif key in ("Return", "KP_Enter", "F2"):
+            if self.selection is None:
+                self.select(0, 0 if self.dates else -1)
             return self.activate()
         elif key in ("Delete", "BackSpace") and self.selection and day >= 0:
             self.on_input(self.selected_cells(), "")
@@ -484,6 +486,9 @@ class TimesheetGrid(ttk.Frame):
             mark = calendar_mark(self.holidays.get(dt.day))
             caption = f"{WEEKDAYS[dt.weekday()]} {mark}".strip()
             label(x + self.day_width / 2, 34, caption, color=color, size=8)
+            if self.selection and self.selection[1] == day:
+                canvas.create_line(x + 3, self.header_height - 3, x + self.day_width - 3, self.header_height - 3,
+                                   fill=color, width=3)
         box(0, 0, self.left_width, self.header_height, "#E3EDF5")
         box(right, 0, width, self.header_height, "#E3EDF5")
         label(17, 24, "№", color=MUTED, size=8)
@@ -1053,7 +1058,8 @@ class TimesheetApp:
         self.staff_button.state(["!disabled"] if row else ["disabled"])
         self.fill_button.state(["!disabled"] if row else ["disabled"])
         self.undo_button.state(["!disabled"] if self.undo_data else ["disabled"])
-        has_cells = bool(self.grid.selected_cells())
+        cells = self.grid.selected_cells()
+        has_cells = bool(cells)
         for button, color in self.quick_buttons:
             button.configure(state="normal" if has_cells else "disabled", background=color if has_cells else "#E2EAF1")
         if self.quick_menu_button:
@@ -1064,7 +1070,7 @@ class TimesheetApp:
             return
         _, day = selection
         record = row["record"]
-        selected_count = len(self.grid.selected_cells())
+        selected_count = len(cells)
         if day < 0:
             totals = summarize(record)
             parts = [record["name"], f"{format_hours(totals['total'])} ч", f"рабочих дней {totals['worked_days']}"]
@@ -1072,16 +1078,23 @@ class TimesheetApp:
                 parts.append(f"Подсветка: {row['rule']['name']}")
             self.selection_text.set("  ·  ".join(parts))
         elif selected_count > 1:
+            first_row, first_day = cells[0]
+            last_row, last_day = cells[-1]
+            first, last = self.grid.dates[first_day], self.grid.dates[last_day]
+            period = f"{first:%d.%m}" if first == last else f"{first:%d.%m}–{last:%d.%m}"
+            people = record["name"] if first_row == last_row else f"{last_row - first_row + 1} чел."
             selected_total = sum(total_minutes(self.grid.rows[r]["record"]["days"].get(d + 1, {}))
-                                 for r, d in self.grid.selected_cells())
-            self.selection_text.set(f"Выделено ячеек: {selected_count}  ·  {format_hours(selected_total)} ч")
+                                 for r, d in cells)
+            self.selection_text.set(f"{period}  ·  {people}  ·  Ячеек {selected_count}  ·  {format_hours(selected_total)} ч")
         else:
             current = self.grid.dates[day]
             data = record["days"].get(day + 1, {})
-            parts = [f"{current:%d.%m.%Y}", record["name"], self.describe_day(data)]
+            parts = [f"{current:%d.%m.%Y}, {WEEKDAYS[current.weekday()]}", record["name"], self.describe_day(data)]
             annotation = self.sheet.get("holidays", {}).get(day + 1)
             if annotation:
                 parts.append(annotation["name"])
+            elif calendar_kind(current, self.grid.holidays) == "weekend":
+                parts.append("Выходной по календарю")
             applied = row["days"].get(day + 1, {}).get("rule")
             if applied:
                 parts.append(f"Подсветка: {applied['name']}")
@@ -1210,21 +1223,26 @@ class TimesheetApp:
         fields.pack(fill="x")
         read, focus = self.day_fields(fields, record["days"].get(day), typed)
 
+        def close():
+            window.destroy()
+            if parent is None:
+                self.grid.canvas.focus_set()
+
         def save(data=None):
             try:
                 self.apply_changes({record["id"]: {day: read() if data is None else data}})
             except Exception as error:
                 self.error(error, window, "Отметка за день")
                 return
-            window.destroy()
-            if parent is None:
-                self.grid.canvas.focus_set()
+            close()
 
         footer = actions(body)
         add_button(footer, "Очистить", lambda: save({}))
         add_button(footer, "Сохранить", save, side="right", primary=True)
-        add_button(footer, "Отмена", window.destroy, side="right")
+        add_button(footer, "Отмена", close, side="right")
         window.bind("<Return>", lambda _event: save())
+        window.bind("<Escape>", lambda _event: close())
+        window.protocol("WM_DELETE_WINDOW", close)
         reveal(focus)
         return window
 

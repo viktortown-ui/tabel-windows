@@ -47,7 +47,10 @@ def text_color(background):
     values = (int(background[i:i + 2], 16) / 255 for i in (1, 3, 5))
     luminance = sum(weight * (v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4)
                     for weight, v in zip((0.2126, 0.7152, 0.0722), values))
-    return "#FFFFFF" if luminance < 0.24 else "#142539"
+    if luminance >= 0.26:
+        return "#142539"
+    # At the crossover, white and black each provide about 4.58:1 contrast.
+    return "#FFFFFF" if luminance < 0.17913 else "#000000"
 
 
 def default_actions():
